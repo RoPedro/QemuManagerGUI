@@ -15,6 +15,13 @@ There is no build system. The only compiled artifact is `QemuManager.exe`, a tin
   - Supervisor (`Invoke-QvmSupervisor`, started hidden via `qvm.ps1 run <name>`) owns the QEMU process. It holds QMP on `qmpPort`.
     The GUI and CLI use the second QMP socket on `qmpPort + 1` (QEMU allows one client per QMP socket).
     It writes `run.json` while running, relaunches QEMU on guest reboot (`-no-reboot` workaround), and retries a wedged startup.
+  - USB passthrough: `usbDevices` in `vm.json` (`vvvv:pppp` ids). It works only with `display = spice`: QEMU gets `usb-redir`
+    channels and `Start-QvmViewer` passes the ids to remote-viewer as `--spice-usbredir-redirect-on-connect` filters.
+    remote-viewer's libusb grabs devices through the UsbDk driver (`Test-QvmUsbDk`). Don't use QEMU's `usb-host`:
+    the Windows QEMU build's libusb has no UsbDk switch, falls back to WinUSB and crashed on HID devices.
+    `Set-QvmUsbDevices` saves the list and, if the VM runs, `Restart-QvmViewer` reopens the viewer with it.
+    virt-viewer 11's libusb 1.0.24 crashes remote-viewer on any redirect, so `Install-QvmViewerCopy` keeps a per-user copy
+    of virt-viewer in `%LOCALAPPDATA%\QemuManager\viewer` with QEMU's libusb (1.0.30) swapped in, used only for VMs with USB devices.
 - `qvm.ps1`: CLI dispatcher (`switch` on the command). `qvm.cmd` is a shim for PATH use.
 - `QemuManager.ps1`: GUI only. Event handlers call core functions; long-running disk work goes through `Start-ConsoleJob` (a visible console window).
 - `install.ps1`: builds the launcher, extracts the icon, sets PATH and shortcuts, and writes the Installed apps entry
