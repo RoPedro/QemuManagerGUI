@@ -1,0 +1,41 @@
+# AGENTS.md
+
+Guidance for AI coding agents (and humans) working on this repository.
+
+## What this is
+A QEMU VM manager for Windows, using WHPX acceleration. It's pure **Windows PowerShell 5.1** plus WinForms/WPF from .NET Framework 4.8.
+There is no build system. The only compiled artifact is `QemuManager.exe`, a tiny launcher that `install.ps1` generates locally and that isn't committed.
+
+## Architecture
+- `qvm-core.ps1`: the single source of truth for all logic. The CLI and GUI dot-source it. Don't duplicate logic in the front-ends.
+  - Config: one `vm.json` per VM folder. `New-QvmDefaultConfig` defines every key and its default.
+    `Get-QvmConfig` back-fills missing keys, so adding a key there is backward compatible.
+  - VM folders: `settings.json` next to the scripts (`defaultVmFolder`, `vmFolders`). `Get-QvmDir` finds a VM by name across all folders.
+  - `Get-QvmQemuArgs` builds the QEMU command line. Escape commas in option values (`,` -> `,,`).
+  - Supervisor (`Invoke-QvmSupervisor`, started hidden via `qvm.ps1 run <name>`) owns the QEMU process. It holds QMP on `qmpPort`.
+    The GUI and CLI use the second QMP socket on `qmpPort + 1` (QEMU allows one client per QMP socket).
+    It writes `run.json` while running, relaunches QEMU on guest reboot (`-no-reboot` workaround), and retries a wedged startup.
+- `qvm.ps1`: CLI dispatcher (`switch` on the command). `qvm.cmd` is a shim for PATH use.
+- `QemuManager.ps1`: GUI only. Event handlers call core functions; long-running disk work goes through `Start-ConsoleJob` (a visible console window).
+- `install.ps1`: builds the launcher, extracts the icon, sets PATH and shortcuts.
+
+## Conventions
+- Target **Windows PowerShell 5.1** (`powershell.exe`), not PowerShell 7-only syntax: no `??`, `?.`, ternary, `&&`/`||`, or `-AsHashtable`.
+- Keep the scripts free of external module or DLL dependencies.
+- Functions use the `Verb-Qvm*` naming. User-facing errors are `throw "message"`; the CLI and GUI catch and display them.
+- QEMU lives in `C:\Program Files\qemu` (`$script:QemuDir` in the core). The windowless `qemu-system-x86_64w.exe` is used for VMs.
+- qemu-img on Windows supports only `preallocation=off|metadata`. Pre-allocation is completed by clearing the NTFS sparse flag (`Set-QvmDiskPreallocated`).
+- Don't commit VM data, `settings.json`, logs, or the built exe/icon (see `.gitignore`).
+
+## Checking changes
+There is no automated test suite. At minimum:
+```powershell
+# syntax check
+foreach ($f in Get-ChildItem *.ps1) { $e = $null; [void][Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$null, [ref]$e); "$($f.Name): $($e.Count) errors" }
+# smoke test (creates and removes a throwaway VM)
+.\qvm.ps1 new smoke -DiskGB 2 -MemoryMB 512 -Cpus 1 -Location $env:TEMP\qvm-smoke
+.\qvm.ps1 args smoke
+.\qvm.ps1 start smoke; Start-Sleep 8; .\qvm.ps1 list; .\qvm.ps1 kill smoke
+.\qvm.ps1 folders remove $env:TEMP\qvm-smoke
+```
+The GUI must be launched with `-STA`. A VM with no OS just sits in the UEFI shell, which is enough to test lifecycle, QMP and snapshots.

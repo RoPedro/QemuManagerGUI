@@ -1,0 +1,115 @@
+# QEMU VM Manager (qvm)
+
+A lightweight VM manager for **QEMU on Windows**, using the Windows Hypervisor Platform (WHPX) for hardware acceleration.
+It's a GUI plus a `qvm` command-line tool, written entirely in Windows PowerShell 5.1, with nothing to compile apart from an optional launcher.
+
+Meant as a simple local alternative to desktop hypervisors like VMware Workstation: create, run, snapshot and move VMs, and import VMware VMs.
+
+## Requirements
+- Windows 10/11 (64-bit) with virtualization enabled in the BIOS/UEFI.
+- The **Windows Hypervisor Platform** feature turned on (admin PowerShell, then reboot):
+  ```powershell
+  Enable-WindowsOptionalFeature -Online -FeatureName HypervisorPlatform -All
+  ```
+- **QEMU for Windows** in `C:\Program Files\qemu` (the Stefan Weil builds), e.g. `choco install qemu` or `winget install SoftwareFreedomConservancy.QEMU`.
+- Optional: **virt-viewer** (`winget install RedHat.VirtViewer`) for the SPICE display (shared clipboard, auto-resize).
+
+## Install
+```powershell
+git clone https://github.com/RoPedro/QemuManagerGUI.git
+cd QemuManagerGUI
+powershell -ExecutionPolicy Bypass -File .\install.ps1
+```
+`install.ps1` builds `QemuManager.exe` (a tiny launcher that opens the GUI without a console window), adds the folder to your user PATH,
+and creates Start Menu and Desktop shortcuts. Use `-NoPath` or `-NoShortcuts` to skip those steps.
+
+Without installing, you can also run the GUI directly with `powershell -STA -File .\QemuManager.ps1`, or the CLI with `.\qvm.ps1 help`.
+
+## Project layout
+| File | Purpose |
+|---|---|
+| `qvm-core.ps1` | All logic: VM configs, QEMU command line, supervisor, QMP, snapshots, folders |
+| `qvm.ps1` / `qvm.cmd` | Command-line interface |
+| `QemuManager.ps1` | GUI (dot-sources `qvm-core.ps1`) |
+| `install.ps1` | Builds the launcher and creates PATH entries and shortcuts |
+| `settings.json` | Created on first run; per-machine VM folder list (not tracked by git) |
+
+## Where VMs are stored
+- Each VM is a folder `<VM folder>\<name>\` holding `vm.json`, `disk.qcow2`, `efivars.fd`, `logs\` and `snapshots\`.
+- **Default folder:** `C:\VMs`. Change it with **VM folders... -> Set as default**, or `qvm folders default D:\VMs`.
+- **Per VM:** the New VM dialog has a **Store VM in folder** field (`-Location` on the CLI).
+- **Move an existing VM:** **Move...** (or `qvm move <name> <folder>`) moves its disk, settings and snapshots to another folder or drive.
+- The manager lists VMs from every folder in **VM folders...** (`qvm folders`). Removing a folder from the list doesn't delete anything.
+
+## Disk allocation
+- **Dynamic** (default): the qcow2 file grows as the guest writes data.
+- **Pre-allocated**: the full size is reserved on the drive when the VM is created.
+  Under the hood: qcow2 `preallocation=metadata`, and the NTFS sparse flag is cleared, because qemu-img on Windows can't do `full` or `falloc`.
+  Creating it takes a few seconds per GB. Growing a pre-allocated disk later keeps it pre-allocated.
+
+## Quick start
+1. **New VM** -> pick guest type (linux / windows / other), ISO, RAM, CPUs, disk size -> **Create** -> **Start**.
+2. With UEFI, if the disk is empty it boots from the CD. Windows ISOs show "Press any key to boot from CD": click into the window and press a key.
+3. After installing, use **Eject** so the ISO isn't attached any more.
+
+CLI equivalent:
+```powershell
+qvm new deb12 -Os linux -Iso D:\isos\debian-12.iso -DiskGB 40 -MemoryMB 4096 -Cpus 4 -Location D:\VMs -Preallocate
+qvm start deb12
+qvm set deb12 display=spice portForwards=tcp::2222-:22
+qvm snap deb12 create before-upgrade
+qvm help
+```
+
+## Guest type defaults
+| | linux | windows | other (BSD, old OSes) |
+|---|---|---|---|
+| Firmware | UEFI | UEFI | BIOS |
+| Disk | virtio | NVMe (no driver needed) | SATA |
+| NIC | virtio | e1000e (no driver needed) | e1000 |
+| Graphics | virtio-vga | std VGA | std VGA |
+
+All of these can be changed later in Settings.
+
+## Display options
+- **gtk** (default): QEMU window with menus. Ctrl+Alt+G releases the mouse/keyboard, Ctrl+Alt+F toggles fullscreen. The mouse is a USB tablet, so it normally isn't grabbed.
+- **sdl**: plain window. It's also what "virtio-gl" uses.
+- **spice**: opens remote-viewer (virt-viewer). Gives **shared clipboard + auto-resize** once the guest has
+  `spice-vdagent` (Linux) or **virtio-win-guest-tools / spice-guest-tools** (Windows).
+- Graphics **virtio-gl**: experimental VirGL 3D for Linux guests (SDL window).
+
+## Windows guests
+- Windows 10/11 install with NVMe + e1000e + std VGA and no extra drivers.
+- **Windows 11 needs a TPM, and QEMU on Windows has no TPM emulation.** At the first setup screen press Shift+F10 and run:
+  ```
+  reg add HKLM\SYSTEM\Setup\LabConfig /v BypassTPMCheck /t REG_DWORD /d 1
+  reg add HKLM\SYSTEM\Setup\LabConfig /v BypassSecureBootCheck /t REG_DWORD /d 1
+  ```
+  Then close the window and click the back arrow. You can also make the install media with Rufus and its "remove TPM requirement" option.
+- Drivers and tools: download `virtio-win.iso` (https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/stable-virtio/),
+  set it as **Second CD**, and run `virtio-win-guest-tools.exe` inside the guest. Then you can switch to virtio devices and the spice display.
+
+## Importing from VMware Workstation
+**Import VMware...** (GUI) or `qvm import-vmx path\vm.vmx` converts the .vmdk into qcow2 and copies RAM, CPUs and firmware type.
+Uninstall VMware Tools in the guest afterwards. If a Windows guest blue-screens with INACCESSIBLE_BOOT_DEVICE, switch the disk controller (nvme <-> sata) in Settings.
+
+| Feature | Status |
+|---|---|
+| NAT networking | Yes (user-mode). The host is `10.0.2.2` from the guest. Use port forwards for inbound connections. |
+| Bridged / host-only networks | Not built in (would need a TAP adapter). |
+| Snapshots | Disk snapshots while the VM is **powered off**. No live/suspend snapshots (WHPX can't save the CPU state). |
+| Shared folders | Share a folder in Windows and open `\\10.0.2.2\ShareName` from the guest. |
+| Shared clipboard / auto-resize | Display = spice + guest agent. |
+| 3D acceleration | Linux guests only, experimental (virtio-gl). |
+| USB passthrough | Not supported. |
+
+## Troubleshooting
+- Logs: `<VM folder>\<name>\logs\qemu-stderr.log`, `supervisor.log`, `serial.log`. The lines `WHPX: Failed to set register 00002095` and `Ignoring request for interrupt vector 0` are harmless.
+- **Command line** button / `qvm args <name>` shows the full QEMU command line.
+- **Reboot workaround** (on by default): upstream WHPX can hang when a guest reboots, so QEMU exits on reboot and the supervisor relaunches it
+  (the window closes and reopens). It can be turned off per VM in Settings.
+- If QEMU hangs at start, the supervisor kills and retries it (up to 4 times).
+- If a guest misbehaves, try CPU model `qemu64` or `max` in Settings, or `qvm set <name> kernelIrqchip=off`.
+
+## Credits
+The WHPX reboot and startup-hang workarounds were inspired by [omacom/try-omarchy-windows](https://github.com/omacom/try-omarchy-windows).

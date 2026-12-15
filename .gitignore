@@ -1,0 +1,45 @@
+# Built locally by install.ps1
+QemuManager.exe
+qemu.ico
+
+# Per-machine settings (VM folder locations)
+settings.json
+
+# VM data, in case a VM folder is created inside the repo
+*.qcow2
+*.qcow
+*.img
+*.raw
+*.vmdk
+*.vhd
+*.vhdx
+*.vdi
+*.iso
+*.fd
+vm.json
+run.json
+machines/
+logs/
+snapshots/
+*.log
+*.log.prev
+
+# Backups / temp files
+*.bak
+*.tmp
+*.temp
+*~
+*.swp
+*.winforms.ps1
+
+# OS / editor noise
+Thumbs.db
+desktop.ini
+.DS_Store
+$RECYCLE.BIN/
+.vscode/
+.idea/
+*.code-workspace
+
+# Local agent / tool state
+.claude/settings.local.json
