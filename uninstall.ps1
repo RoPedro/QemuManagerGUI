@@ -5,6 +5,7 @@ uninstall.ps1 - removes what install.ps1 set up for the current user (no admin n
   - Start Menu, Desktop and taskbar shortcuts that point to this app
   - this folder from the user PATH
   - the built launcher (QemuManager.exe) and qemu.ico
+  - the per-user remote-viewer copy made for USB passthrough (%LOCALAPPDATA%\QemuManager\viewer)
   - closes the manager window if open; refuses while VMs are running (use -Force to power them off)
 
 Kept: your VMs and their folders, settings.json, the source files in this folder, QEMU itself
@@ -82,6 +83,11 @@ if ($kept.Count -ne $parts.Count) {
 foreach ($f in $exe, (Join-Path $root 'qemu.ico')) {
     if (Test-Path $f) { Remove-Item $f -Force -ErrorAction SilentlyContinue; if (-not (Test-Path $f)) { Write-Host "Deleted $f" } }
 }
+# per-user data: the remote-viewer copy made for USB passthrough (rebuilt automatically when needed)
+$data = Join-Path $env:LOCALAPPDATA 'QemuManager'
+$viewerCopy = Join-Path $data 'viewer'
+if (Test-Path $viewerCopy) { Remove-Item $viewerCopy -Recurse -Force -ErrorAction SilentlyContinue; Write-Host "Deleted $viewerCopy" }
+if ((Test-Path $data) -and -not (Get-ChildItem $data -Force)) { Remove-Item $data -Force }
 
 Write-Host ''
 Write-Host 'QEMU VM Manager is uninstalled.' -ForegroundColor Green

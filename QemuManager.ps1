@@ -80,9 +80,12 @@ function Show-VmEditor($Cfg) {
     $f.AutoSize = $true; $f.AutoSizeMode = 'GrowAndShrink'; $f.Font = $UiFont
     if ($AppIcon) { $f.Icon = $AppIcon }
 
+    # outer: [General content | tabs (General, Devices)] above the OK/Cancel row
+    $outer = New-Object Windows.Forms.TableLayoutPanel
+    $outer.ColumnCount = 1; $outer.AutoSize = $true; $outer.Padding = '6,6,6,6'
+    $f.Controls.Add($outer)
     $t = New-Object Windows.Forms.TableLayoutPanel
-    $t.ColumnCount = 3; $t.AutoSize = $true; $t.Padding = '10,10,10,10'
-    $f.Controls.Add($t)
+    $t.ColumnCount = 3; $t.AutoSize = $true; $t.Padding = '10,10,10,10'; $t.Font = $UiFont
     $script:row = 0
     function AddRow([string]$label, $ctrl, $extra = $null) {
         $l = New-Object Windows.Forms.Label
@@ -160,8 +163,101 @@ function Show-VmEditor($Cfg) {
     $ok = New-Object Windows.Forms.Button; $ok.Text = $(if ($isNew) { 'Create' } else { 'Save' }); $ok.DialogResult = 'OK'
     $cancel = New-Object Windows.Forms.Button; $cancel.Text = 'Cancel'; $cancel.DialogResult = 'Cancel'
     $btns.Controls.AddRange(@($cancel, $ok))
-    $t.Controls.Add($btns, 0, $script:row); $t.SetColumnSpan($btns, 3)
     $f.AcceptButton = $ok; $f.CancelButton = $cancel
+
+    $script:usbDirty = $false
+    if ($isNew) {
+        $outer.Controls.Add($t, 0, 0)
+    } else {
+        # ---- Devices tab: USB passthrough (checked = the VM gets the device)
+        $tabs = New-Object Windows.Forms.TabControl
+        $sz = $t.GetPreferredSize([Drawing.Size]::Empty)
+        $tabs.Size = New-Object Drawing.Size(($sz.Width + 20), ($sz.Height + 40))
+        $pgGen = New-Object Windows.Forms.TabPage; $pgGen.Text = 'General'; $pgGen.AutoScroll = $true
+        $pgDev = New-Object Windows.Forms.TabPage; $pgDev.Text = 'Devices'
+        $pgGen.Controls.Add($t)
+        [void]$tabs.TabPages.Add($pgGen); [void]$tabs.TabPages.Add($pgDev)
+        $outer.Controls.Add($tabs, 0, 0)
+
+        $dp = New-Object Windows.Forms.TableLayoutPanel
+        $dp.Dock = 'Fill'; $dp.ColumnCount = 1; $dp.Padding = '10,10,10,10'
+        $pgDev.Controls.Add($dp)
+        $lblUsb = New-Object Windows.Forms.Label; $lblUsb.AutoSize = $true; $lblUsb.MaximumSize = New-Object Drawing.Size(($sz.Width - 20), 0)
+        $lblUsb.Text = "USB devices plugged into this PC. Checked devices are passed through to this VM: the guest gets the device and Windows can't use it until the VM releases it.`n" +
+                       "If the VM is running, Apply reopens its viewer window with the new list. Don't pass through the keyboard or mouse you're using."
+        [void]$dp.Controls.Add($lblUsb)
+        $warnRows = 0
+        if ($c.display -ne 'spice') {
+            # passthrough goes through the SPICE viewer (remote-viewer + UsbDk)
+            $sp = New-Object Windows.Forms.FlowLayoutPanel; $sp.AutoSize = $true; $sp.Margin = '0,8,0,0'
+            $ls = New-Object Windows.Forms.Label; $ls.AutoSize = $true; $ls.ForeColor = [Drawing.Color]::DarkRed; $ls.Margin = '3,7,6,3'
+            $ls.Text = "USB passthrough needs Display window = spice (it's '$($c.display)')."
+            $bs = New-Object Windows.Forms.Button; $bs.Text = 'Use SPICE display'; $bs.AutoSize = $true
+            $bs.Add_Click({
+                if (-not $t.Enabled) { Show-Err 'Shut the VM down first to change the display.'; return }
+                $cbDisp.SelectedItem = 'spice'; $ls.Text = 'Display set to spice. Press Save to keep it.'; $ls.ForeColor = [Drawing.Color]::DarkGreen; $bs.Enabled = $false
+            })
+            if (-not $script:RemoteViewer) { $ls.Text += ' Also install virt-viewer: winget install RedHat.VirtViewer' }
+            $sp.Controls.AddRange(@($ls, $bs)); [void]$dp.Controls.Add($sp); $warnRows++
+        }
+        if (-not (Test-QvmUsbDk)) {
+            $warn = New-Object Windows.Forms.FlowLayoutPanel; $warn.AutoSize = $true; $warn.Margin = '0,8,0,0'
+            $lw = New-Object Windows.Forms.Label; $lw.AutoSize = $true; $lw.ForeColor = [Drawing.Color]::DarkRed; $lw.Margin = '3,7,6,3'
+            $lw.Text = 'USB passthrough needs the UsbDk driver, which is not installed.'
+            $bw = New-Object Windows.Forms.Button; $bw.Text = 'Install UsbDk...'; $bw.AutoSize = $true
+            $bw.Add_Click({
+                Start-Process powershell.exe -ArgumentList '-NoProfile -Command "winget install --id daynix.UsbDk -e --accept-package-agreements --accept-source-agreements; Write-Host; Read-Host ''Done. Press Enter to close''"'
+            })
+            $warn.Controls.AddRange(@($lw, $bw)); [void]$dp.Controls.Add($warn); $warnRows++
+        }
+        $clb = New-Object Windows.Forms.CheckedListBox
+        $clb.Dock = 'Fill'; $clb.CheckOnClick = $true; $clb.IntegralHeight = $false; $clb.Margin = '3,8,3,3'
+        [void]$dp.Controls.Add($clb)
+        [void]$dp.RowStyles.Add((New-Object Windows.Forms.RowStyle 'AutoSize'))
+        for ($i = 0; $i -lt $warnRows; $i++) { [void]$dp.RowStyles.Add((New-Object Windows.Forms.RowStyle 'AutoSize')) }
+        [void]$dp.RowStyles.Add((New-Object Windows.Forms.RowStyle 'Percent', 100))
+        $devBtns = New-Object Windows.Forms.FlowLayoutPanel; $devBtns.AutoSize = $true; $devBtns.Dock = 'Fill'
+        $bApply = New-Object Windows.Forms.Button; $bApply.Text = 'Apply'; $bApply.Enabled = $false
+        $bRefresh = New-Object Windows.Forms.Button; $bRefresh.Text = 'Refresh'
+        $lblDevStatus = New-Object Windows.Forms.Label; $lblDevStatus.AutoSize = $true; $lblDevStatus.Margin = '6,8,3,3'; $lblDevStatus.ForeColor = [Drawing.Color]::DimGray
+        $devBtns.Controls.AddRange(@($bApply, $bRefresh, $lblDevStatus))
+        [void]$dp.Controls.Add($devBtns)
+        [void]$dp.RowStyles.Add((New-Object Windows.Forms.RowStyle 'AutoSize'))
+
+        $script:usbRows = New-Object Collections.ArrayList
+        function Update-UsbList {
+            $clb.Items.Clear(); $script:usbRows.Clear()
+            $saved = @(@((Get-QvmConfig $c.name).usbDevices) | Where-Object { $_ })
+            $savedIds = @($saved | ForEach-Object { "$($_.id)".ToLower() })
+            $hostDevs = @(Get-QvmHostUsbDevices)
+            foreach ($d in $hostDevs) {
+                [void]$script:usbRows.Add([pscustomobject]@{ id = $d.Id; name = $d.Name })
+                [void]$clb.Items.Add("$($d.Name)   [$($d.Id)]", ($savedIds -contains $d.Id))
+            }
+            foreach ($s in $saved) {
+                $sid = "$($s.id)".ToLower()
+                if (@($hostDevs | Where-Object { $_.Id -eq $sid }).Count) { continue }
+                [void]$script:usbRows.Add([pscustomobject]@{ id = $sid; name = "$($s.name)" })
+                [void]$clb.Items.Add("$($s.name)   [$sid]   (not seen: unplugged or held by the VM)", $true)
+            }
+            $script:usbDirty = $false; $bApply.Enabled = $false
+        }
+        function Save-UsbSelection {
+            $sel = @(for ($i = 0; $i -lt $clb.Items.Count; $i++) { if ($clb.GetItemChecked($i)) { $script:usbRows[$i] } })
+            $lblDevStatus.Text = Set-QvmUsbDevices $c.name $sel
+            $script:usbDirty = $false; $bApply.Enabled = $false
+        }
+        # ItemCheck fires before the check state changes, so enable Apply afterwards
+        $clb.Add_ItemCheck({ $script:usbDirty = $true; $bApply.Enabled = $true; $lblDevStatus.Text = '' })
+        $bApply.Add_Click({ try { Save-UsbSelection } catch { Show-Err $_.Exception.Message } })
+        $bRefresh.Add_Click({ $f.Cursor = 'WaitCursor'; try { Update-UsbList; $lblDevStatus.Text = '' } finally { $f.Cursor = 'Default' } })
+        Update-UsbList
+        if ((Get-QvmState $c.name).Running) {
+            # General settings need the VM shut down; devices can change live
+            $t.Enabled = $false; $pgGen.Text = 'General (shut down to edit)'; $tabs.SelectedTab = $pgDev
+        }
+    }
+    $outer.Controls.Add($btns, 0, 1)
 
     if ($isNew) {
         $cbOs.Add_SelectedIndexChanged({
@@ -185,6 +281,9 @@ function Show-VmEditor($Cfg) {
         }
         foreach ($p in $tbIso.Text, $tbIso2.Text) { if ($p.Trim() -and -not (Test-Path $p.Trim())) { Show-Err "File not found: $p"; $f.DialogResult = 'None'; return } }
         if ($tbExtra.Text -match '[;&|`]') { Show-Err 'Extra args may not contain ; & | or backticks.'; $f.DialogResult = 'None'; return }
+        if ($script:usbDirty) {
+            try { Save-UsbSelection } catch { Show-Err $_.Exception.Message; $f.DialogResult = 'None'; return }
+        }
     })
 
     if ($f.ShowDialog() -ne 'OK') { return $null }
@@ -196,8 +295,10 @@ function Show-VmEditor($Cfg) {
         audio = $chkAudio.Checked; rebootWorkaround = $chkReboot.Checked
         cpuModel = $(if ($tbCpuModel.Text.Trim()) { $tbCpuModel.Text.Trim() } else { 'host' }); extraArgs = $tbExtra.Text.Trim()
     }
-    if ($isNew) { $v.name = $tbName.Text.Trim(); $v.importDisk = $tbImport.Text.Trim(); $v.preallocate = ($cbAlloc.SelectedIndex -eq 1); $v.location = Resolve-QvmFolder $tbLoc.Text.Trim() }
-    $v
+    if ($isNew) { $v.name = $tbName.Text.Trim(); $v.importDisk = $tbImport.Text.Trim(); $v.preallocate = ($cbAlloc.SelectedIndex -eq 1); $v.location = Resolve-QvmFolder $tbLoc.Text.Trim(); return $v }
+    # existing VM: return only what changed on the General tab (devices are saved separately, even while running)
+    foreach ($k in @($v.Keys)) { if ("$($c.$k)" -eq "$($v[$k])") { $v.Remove($k) } }
+    if ($v.Count) { $v } else { $null }
 }
 
 # ---------------------------------------------------------------- snapshots dialog
@@ -280,9 +381,9 @@ function Update-Buttons {
     $n = SelName
     $running = $false
     if ($n) { $running = (Get-QvmState $n).Running }
-    foreach ($k in 'start', 'settings', 'snapshots', 'delete', 'move') { $Buttons[$k].Enabled = $n -and -not $running }
+    foreach ($k in 'start', 'snapshots', 'delete', 'move') { $Buttons[$k].Enabled = $n -and -not $running }
     foreach ($k in 'console', 'stop', 'reset', 'kill', 'pause') { $Buttons[$k].Enabled = $n -and $running }
-    foreach ($k in 'iso', 'eject', 'folder', 'args') { $Buttons[$k].Enabled = [bool]$n }
+    foreach ($k in 'iso', 'eject', 'folder', 'args', 'settings') { $Buttons[$k].Enabled = [bool]$n }   # settings: Devices tab works live
 }
 
 $script:LastSignature = ''
@@ -366,6 +467,7 @@ AddBtn 'eject' 'Eject' {
 } 'Eject both CD drives'
 AddBtn 'settings' 'Settings...' {
     $n = SelName; $v = Show-VmEditor (Get-QvmConfig $n)
+    if ($v -and (Get-QvmState $n).Running) { throw "General settings can only be changed while '$n' is shut down (device changes were applied)." }
     if ($v) { $form.Cursor = 'WaitCursor'; try { Set-QvmConfig $n $v } finally { $form.Cursor = 'Default' } }
 }
 AddBtn 'snapshots' 'Snapshots...' { Show-Snapshots (SelName) }

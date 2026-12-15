@@ -13,6 +13,7 @@ Meant as a simple local alternative to desktop hypervisors like VMware Workstati
   ```
 - **QEMU for Windows** in `C:\Program Files\qemu` (the Stefan Weil builds), e.g. `choco install qemu` or `winget install SoftwareFreedomConservancy.QEMU`.
 - Optional: **virt-viewer** (`winget install RedHat.VirtViewer`) for the SPICE display (shared clipboard, auto-resize).
+- Optional: **UsbDk** (`winget install daynix.UsbDk`, needs admin and a reboot) plus virt-viewer for USB passthrough.
 
 ## Install
 ```powershell
@@ -88,6 +89,21 @@ All of these can be changed later in Settings.
   `spice-vdagent` (Linux) or **virtio-win-guest-tools / spice-guest-tools** (Windows).
 - Graphics **virtio-gl**: experimental VirGL 3D for Linux guests (SDL window).
 
+## USB passthrough
+Give a USB device (drawing tablet, game controller, security key...) directly to a VM.
+- Install the **UsbDk** driver once: `winget install daynix.UsbDk` (or the **Install UsbDk...** button in the Devices tab).
+  It lets the SPICE viewer take a device from Windows without replacing its driver.
+- virt-viewer 11's own libusb crashes on USB redirection, so the first time a VM gets a USB device the app makes a private copy
+  of virt-viewer with QEMU's newer libusb in `%LOCALAPPDATA%\QemuManager\viewer` (about 155 MB, ~10 s, no admin).
+  It's rebuilt automatically when virt-viewer changes and removed by `uninstall.ps1`. Program Files isn't modified.
+- The VM must use **Display window = spice** (with virt-viewer installed). Passthrough runs through the SPICE viewer's USB redirection:
+  QEMU's own `usb-host` isn't used, because the Windows build of QEMU only talks to WinUSB and crashed on HID devices.
+- GUI: **Settings... → Devices**, tick the devices for this VM and press **Apply**. With the VM running, the viewer window is reopened with the new list (the VM keeps running); otherwise it applies at the next start.
+- CLI: `qvm usb` lists host devices; `qvm usb <name> add 056a:0374` / `remove` / `list` manage a VM's list.
+- Devices are matched by vendor:product id, so they work on any port and attach whenever they're plugged in while the VM runs.
+- While the VM holds a device, Windows can't use it. Don't pass through the keyboard or mouse you're controlling the host with.
+- Drawing tablets: install the tablet's driver inside the guest for pressure and buttons.
+
 ## Windows guests
 - Windows 10/11 install with NVMe + e1000e + std VGA and no extra drivers.
 - **Windows 11 needs a TPM, and QEMU on Windows has no TPM emulation.** At the first setup screen press Shift+F10 and run:
@@ -111,7 +127,7 @@ Uninstall VMware Tools in the guest afterwards. If a Windows guest blue-screens 
 | Shared folders | Share a folder in Windows and open `\\10.0.2.2\ShareName` from the guest. |
 | Shared clipboard / auto-resize | Display = spice + guest agent. |
 | 3D acceleration | Linux guests only, experimental (virtio-gl). |
-| USB passthrough | Not supported. |
+| USB passthrough | Per device, through the SPICE viewer + UsbDk driver (Settings → Devices). |
 
 ## Troubleshooting
 - Logs: `<VM folder>\<name>\logs\qemu-stderr.log`, `supervisor.log`, `serial.log`. The lines `WHPX: Failed to set register 00002095` and `Ignoring request for interrupt vector 0` are harmless.

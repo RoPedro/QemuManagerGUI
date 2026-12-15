@@ -15,6 +15,8 @@ $script:EfiCode      = Join-Path $QemuDir 'share\edk2-x86_64-code.fd'
 $script:EfiVarsSize  = 540672   # matches the 4M OVMF build; OVMF formats a blank store on first boot
 $script:RemoteViewer = Get-ChildItem 'C:\Program Files\VirtViewer*\bin\remote-viewer.exe' -ErrorAction SilentlyContinue |
                        Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
+$script:QvmDataDir   = Join-Path $env:LOCALAPPDATA 'QemuManager'          # per-user generated data (removed by uninstall.ps1)
+$script:ViewerCopyDir = Join-Path $QvmDataDir 'viewer'                     # remote-viewer copy with a newer libusb (USB passthrough)
 
 # ---------------------------------------------------------------- VM folders (settings.json)
 # A VM is a folder <vm folder>\<name>\ holding vm.json + disk. Any number of "VM folders" (on any drive)
@@ -102,6 +104,7 @@ function New-QvmDefaultConfig([string]$Name, [string]$Os = 'linux') {
         rebootWorkaround = $true        # relaunch QEMU on guest reboot (WHPX reset wedge workaround)
         kernelIrqchip    = ''           # '' (default) | on | off
         extraArgs        = ''
+        usbDevices       = @()          # USB passthrough: [{ id = 'vvvv:pppp'; name = '...' }] (needs UsbDk on the host)
         qmpPort          = 0
         spicePort        = 0
     }
@@ -415,6 +418,12 @@ function Get-QvmQemuArgs($Cfg) {
             add '-device' 'virtio-serial-pci'
             add '-chardev' 'spicevmc,id=vdagent,name=vdagent'
             add '-device' 'virtserialport,chardev=vdagent,name=com.redhat.spice.0'
+            # USB redirection channels: remote-viewer passes host USB devices through them (see Start-QvmViewer)
+            $n = [math]::Max(4, @(Get-QvmUsbIds $Cfg).Count)
+            for ($i = 1; $i -le $n; $i++) {
+                add '-chardev' "spicevmc,name=usbredir,id=usbredir$i"
+                add '-device' "usb-redir,chardev=usbredir$i,id=usbredirdev$i,bus=xhci.0"
+            }
         }
         # 3D (virgl) only works through SDL on Windows; GTK's GL path lacks DMABUF support
         'sdl'   { add '-display' ('sdl' + $(if ($gl) { ',gl=on' })); add '-monitor' 'vc' }
@@ -519,7 +528,50 @@ function Start-QvmViewer([string]$Name) {
         return $null
     }
     if (-not $script:RemoteViewer) { throw 'remote-viewer (virt-viewer) is not installed.' }
-    Start-Process $script:RemoteViewer -ArgumentList "--title `"$Name`" --auto-resize=always spice://127.0.0.1:$($cfg.spicePort)" -PassThru
+    $va = "--title `"$Name`" --auto-resize=always"
+    $ids = @(Get-QvmUsbIds $cfg)
+    $exe = $script:RemoteViewer
+    if ($ids.Count) {
+        $exe = Install-QvmViewerCopy
+        # spice-gtk filter rules: class,vendor,product,version,allow ; the last rule refuses everything else
+        $rules = (@($ids | ForEach-Object { $v, $p = $_ -split ':'; "-1,0x$v,0x$p,-1,1" }) + '-1,-1,-1,-1,0') -join '|'
+        $va += " --spice-usbredir-redirect-on-connect=`"$rules`" --spice-usbredir-auto-redirect-filter=`"$rules`""
+    }
+    Start-Process $exe -ArgumentList "$va spice://127.0.0.1:$($cfg.spicePort)" -PassThru
+}
+
+# virt-viewer 11 for Windows ships libusb 1.0.24, which crashes remote-viewer on every USB redirect (UsbDk backend).
+# QEMU's libusb (1.0.30) works with the same build, so USB passthrough uses a per-user copy of virt-viewer with
+# QEMU's libusb swapped in. Program Files is left untouched (no admin). The copy is rebuilt when virt-viewer or
+# QEMU's libusb changes, and skipped when the installed virt-viewer already has a new enough libusb.
+# Returns the remote-viewer.exe to use for USB passthrough.
+function Install-QvmViewerCopy {
+    if (-not $script:RemoteViewer) { throw 'remote-viewer (virt-viewer) is not installed: winget install RedHat.VirtViewer' }
+    $binDir = Split-Path $script:RemoteViewer -Parent
+    $libVer = { param($p) try { [version](([Diagnostics.FileVersionInfo]::GetVersionInfo($p).FileVersion) -replace '[^0-9.].*$', '') } catch { [version]'0.0' } }
+    $sysLib = Join-Path $binDir 'libusb-1.0.dll'
+    $qemuLib = Join-Path $script:QemuDir 'libusb-1.0.dll'
+    if ((& $libVer $sysLib) -ge [version]'1.0.27' -or -not (Test-Path $qemuLib)) { return $script:RemoteViewer }
+
+    $stamp = Join-Path $script:ViewerCopyDir 'qvm-viewer.json'
+    $want = [pscustomobject]@{
+        source  = $binDir
+        viewer  = (Get-Item $script:RemoteViewer).LastWriteTimeUtc.ToString('o')
+        libusb  = "$(& $libVer $qemuLib)"
+    }
+    $copyExe = Join-Path $script:ViewerCopyDir 'bin\remote-viewer.exe'
+    if ((Test-Path $copyExe) -and (Test-Path $stamp)) {
+        $have = Get-Content $stamp -Raw | ConvertFrom-Json
+        if ($have.source -eq $want.source -and $have.viewer -eq $want.viewer -and $have.libusb -eq $want.libusb) { return $copyExe }
+    }
+    # copy virt-viewer (minus translations/man pages, ~155 MB), then swap in QEMU's libusb
+    $root = Split-Path $binDir -Parent
+    if (-not (Test-Path $script:QvmDataDir)) { New-Item -ItemType Directory $script:QvmDataDir | Out-Null }
+    & robocopy.exe $root $script:ViewerCopyDir /MIR /XD locale man installed-tests /XF qvm-viewer.json /R:1 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Null
+    if ($LASTEXITCODE -ge 8) { throw "Could not copy virt-viewer to $($script:ViewerCopyDir) (robocopy code $LASTEXITCODE)." }
+    Copy-Item $qemuLib (Join-Path $script:ViewerCopyDir 'bin\libusb-1.0.dll') -Force
+    $want | ConvertTo-Json | Set-Content $stamp -Encoding UTF8
+    $copyExe
 }
 
 function Stop-QvmVm([string]$Name, [switch]$Force) {
@@ -534,6 +586,59 @@ function Stop-QvmVm([string]$Name, [switch]$Force) {
     } else {
         Invoke-QvmQmp $Name 'system_powerdown' | Out-Null    # ACPI power button
     }
+}
+
+# ---------------------------------------------------------------- USB passthrough
+# Done through SPICE USB redirection: remote-viewer (spice-gtk) takes the device from Windows with the UsbDk
+# driver and forwards it to QEMU's usb-redir channels. QEMU's own usb-host is not used: the Windows build's
+# libusb only has the WinUSB backend, which needs Zadig-replaced drivers and crashed QEMU on HID devices.
+# So passthrough needs display = spice. While a VM holds a device, the host can't use it.
+function Test-QvmUsbDk { [bool](Get-Service UsbDk -ErrorAction SilentlyContinue) }
+
+function Get-QvmUsbIds($Cfg) {
+    @(@($Cfg.usbDevices) | Where-Object { $_ -and "$($_.id)" -match '^[0-9a-fA-F]{4}:[0-9a-fA-F]{4}$' } | ForEach-Object { "$($_.id)".ToLower() })
+}
+
+# Physical USB devices currently plugged into the host (composite parents only, no hubs/interfaces).
+function Get-QvmHostUsbDevices {
+    $seen = @{}
+    foreach ($d in Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue) {
+        if ($d.InstanceId -notmatch '^USB\\VID_([0-9A-F]{4})&PID_([0-9A-F]{4})\\' -or $d.InstanceId -match '&MI_') { continue }
+        $id = "$($matches[1]):$($matches[2])".ToLower()
+        if ($seen[$id] -or "$($d.Service)" -match 'hub') { continue }
+        $seen[$id] = 1
+        $desc = (Get-PnpDeviceProperty -InstanceId $d.InstanceId -KeyName 'DEVPKEY_Device_BusReportedDeviceDesc' -ErrorAction SilentlyContinue).Data
+        $name = if ($desc) { "$desc" } else { "$($d.FriendlyName)" }
+        [pscustomobject]@{ Id = $id; Name = $name; Status = "$($d.Status)" }
+    }
+}
+
+# Sets the passthrough list and saves it. If the VM is running with the SPICE display, the viewer is reopened
+# with the new list so the change is live (the VM keeps running). Returns a short status message.
+function Set-QvmUsbDevices([string]$Name, $Devices) {
+    $cfg = Get-QvmConfig $Name
+    $new = @($Devices | Where-Object { $_ } | ForEach-Object {
+        $id = "$($_.id)".ToLower()
+        if ($id -notmatch '^[0-9a-f]{4}:[0-9a-f]{4}$') { throw "Invalid USB id '$id' (expected vvvv:pppp)." }
+        [pscustomobject]@{ id = $id; name = "$($_.name)" }
+    } | Sort-Object id -Unique)
+    $cfg.usbDevices = $new
+    Save-QvmConfig $cfg
+    if ($new.Count -and $cfg.display -ne 'spice') { return "Saved. USB passthrough needs the 'spice' display; change Display window in General." }
+    if ($new.Count -and $script:RemoteViewer) { $null = Install-QvmViewerCopy }   # one-time copy, so the VM's start isn't delayed
+    if ((Get-QvmState $Name).Status -ne 'Running') { return 'Saved. Used the next time the VM starts.' }
+    Restart-QvmViewer $Name
+    'Applied: the viewer window was reopened with the new device list.'
+}
+
+# Closes the VM's remote-viewer and opens a new one (re-reads the USB list). The VM keeps running.
+function Restart-QvmViewer([string]$Name) {
+    $runFile = Join-Path (Get-QvmDir $Name) 'run.json'
+    $r = Get-Content $runFile -Raw | ConvertFrom-Json
+    if ($r.viewerPid) { Stop-Process -Id $r.viewerPid -Force -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 700 }
+    $v = Start-QvmViewer $Name
+    $r.viewerPid = if ($v) { $v.Id } else { 0 }
+    $r | ConvertTo-Json | Set-Content $runFile -Encoding UTF8
 }
 
 function Set-QvmMedia([string]$Name, [int]$Drive = 0, [string]$Iso = '') {
@@ -563,6 +668,15 @@ function Invoke-QvmSupervisor([string]$Name) {
     & $saveState
 
     $viewer = $null
+    # the viewer may have been reopened by Restart-QvmViewer, so also close the one recorded in run.json
+    $stopViewer = {
+        $ids = @(); if ($viewer) { $ids += $viewer.Id }
+        try { $ids += [int](Get-Content $runFile -Raw | ConvertFrom-Json).viewerPid } catch { }
+        foreach ($i in $ids | Where-Object { $_ } | Select-Object -Unique) {
+            $vp = Get-Process -Id $i -ErrorAction SilentlyContinue
+            if ($vp -and $vp.ProcessName -eq 'remote-viewer') { Stop-Process -Id $i -Force -ErrorAction SilentlyContinue }
+        }
+    }
     $wedgeRetries = 0
     try {
         while ($true) {
@@ -590,14 +704,15 @@ function Invoke-QvmSupervisor([string]$Name) {
                 if ($viewer) { $state.viewerPid = $viewer.Id; & $saveState }
             }
 
-            $reason = Wait-QvmQmpShutdown $conn $p
+            $reason = try { Wait-QvmQmpShutdown $conn $p } catch { 'qemu-exited' }   # QMP stream breaks if QEMU crashes
             log "shutdown event: $reason"
             if (-not $p.WaitForExit(15000)) {
                 log 'QEMU still alive 15s after shutdown, killing'
                 Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
             }
+            if ($p.HasExited -and $p.ExitCode) { log "qemu exit code $($p.ExitCode)" }
             try { $conn.Client.Close() } catch { }
-            if ($viewer -and -not $viewer.HasExited) { Stop-Process -Id $viewer.Id -Force -ErrorAction SilentlyContinue }
+            & $stopViewer
             $viewer = $null; $state.viewerPid = 0
 
             if ($cfg.rebootWorkaround -and $reason -in 'guest-reset', 'host-qmp-system-reset') {
@@ -609,7 +724,7 @@ function Invoke-QvmSupervisor([string]$Name) {
     } catch {
         log "supervisor error: $_"
     } finally {
-        if ($viewer -and -not $viewer.HasExited) { Stop-Process -Id $viewer.Id -Force -ErrorAction SilentlyContinue }
+        & $stopViewer
         Remove-Item $runFile -ErrorAction SilentlyContinue
         log 'supervisor exit'
     }

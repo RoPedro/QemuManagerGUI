@@ -17,6 +17,8 @@ qvm - minimal QEMU (WHPX) virtual machine manager for Windows.
   qvm set <name> key=value [key=value ...]      # e.g. qvm set deb12 memoryMB=8192 display=spice
   qvm config <name>         qvm args <name>     # show config / QEMU command line
   qvm snap <name> [list|create|revert|delete] [tag]
+  qvm usb                                       # list host USB devices (vvvv:pppp ids)
+  qvm usb <name> [list|add|remove] [vvvv:pppp]  # USB passthrough (needs UsbDk + display=spice; live if running)
   qvm delete <name>         (moves the VM folder to the Recycle Bin)
   qvm gui
 #>
@@ -94,6 +96,30 @@ try {
                 'revert'  { Restore-QvmSnapshot $Target $tag; "Reverted to '$tag'." }
                 'delete'  { Remove-QvmSnapshot $Target $tag; "Snapshot '$tag' deleted." }
                 default   { throw "Unknown snap action '$action'." }
+            }
+        }
+        'usb' {
+            if (-not (Test-QvmUsbDk)) { Write-Host 'Note: UsbDk is not installed, so passthrough will not work yet (winget install daynix.UsbDk).' -ForegroundColor Yellow }
+            if (-not $Target) { Get-QvmHostUsbDevices | Format-Table Id, Name, Status -AutoSize; break }
+            $cfg = Get-QvmConfig $Target
+            $cur = @(@($cfg.usbDevices) | Where-Object { $_ })
+            $action = if ($Rest) { $Rest[0] } else { 'list' }
+            $usbId = if ($Rest.Count -gt 1) { $Rest[1].ToLower() } else { '' }
+            switch ($action) {
+                'list'   { if ($cur) { $cur | Format-Table id, name -AutoSize } else { "No USB devices passed through to '$Target'." } }
+                'add'    {
+                    if (-not $usbId) { throw 'Usage: qvm usb <name> add vvvv:pppp' }
+                    $hostDev = Get-QvmHostUsbDevices | Where-Object Id -eq $usbId | Select-Object -First 1
+                    $devName = if ($hostDev) { $hostDev.Name } else { $usbId }
+                    "Passing $usbId ($devName) through to '$Target'."
+                    Set-QvmUsbDevices $Target (@($cur) + [pscustomobject]@{ id = $usbId; name = $devName })
+                }
+                'remove' {
+                    if (-not $usbId) { throw 'Usage: qvm usb <name> remove vvvv:pppp' }
+                    "Removing $usbId from '$Target'."
+                    Set-QvmUsbDevices $Target @($cur | Where-Object { "$($_.id)" -ne $usbId })
+                }
+                default  { throw "Unknown usb action '$action'." }
             }
         }
         'delete' { Need $Target; Remove-QvmVm $Target; "'$Target' moved to the Recycle Bin." }
