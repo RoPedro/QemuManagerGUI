@@ -17,7 +17,11 @@ There is no build system. The only compiled artifact is `QemuManager.exe`, a tin
     It writes `run.json` while running, relaunches QEMU on guest reboot (`-no-reboot` workaround), and retries a wedged startup.
 - `qvm.ps1`: CLI dispatcher (`switch` on the command). `qvm.cmd` is a shim for PATH use.
 - `QemuManager.ps1`: GUI only. Event handlers call core functions; long-running disk work goes through `Start-ConsoleJob` (a visible console window).
-- `install.ps1`: builds the launcher, extracts the icon, sets PATH and shortcuts.
+- `install.ps1`: builds the launcher, extracts the icon, sets PATH and shortcuts, and writes the Installed apps entry
+  (`HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\QemuManagerGUI`, per user, no admin).
+  `DisplayVersion` is read from `$script:QvmVersion` in `qvm-core.ps1`; bump it there when releasing.
+- `uninstall.ps1`: reverses `install.ps1`. It must never delete VMs, `settings.json` or the source files.
+  Anything new that `install.ps1` creates needs a matching removal here.
 
 ## Conventions
 - Target **Windows PowerShell 5.1** (`powershell.exe`), not PowerShell 7-only syntax: no `??`, `?.`, ternary, `&&`/`||`, or `-AsHashtable`.

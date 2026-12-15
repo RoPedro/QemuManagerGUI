@@ -5,11 +5,13 @@ install.ps1 - sets up QEMU VM Manager from a clone of this repository.
   - extracts the QEMU icon to qemu.ico
   - adds this folder to the user PATH (for the `qvm` command)
   - creates Start Menu and Desktop shortcuts
+  - registers the app in Settings > Apps > Installed apps (per user, no admin), with uninstall.ps1 as uninstaller
 
-Run from the repo folder:  powershell -ExecutionPolicy Bypass -File .\install.ps1 [-NoShortcuts] [-NoPath]
+Run from the repo folder:  powershell -ExecutionPolicy Bypass -File .\install.ps1 [-NoShortcuts] [-NoPath] [-NoRegister]
 Requires QEMU for Windows installed in C:\Program Files\qemu (e.g. `choco install qemu`).
+Undo everything with uninstall.ps1.
 #>
-param([switch]$NoShortcuts, [switch]$NoPath)
+param([switch]$NoShortcuts, [switch]$NoPath, [switch]$NoRegister)
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 $qemuW = 'C:\Program Files\qemu\qemu-system-x86_64w.exe'
@@ -64,4 +66,32 @@ if (-not $NoShortcuts) {
         $lnk.Save()
     }
     Write-Host 'Start Menu and Desktop shortcuts created.'
+}
+
+# Installed apps entry (HKCU = current user only, no admin needed)
+if (-not $NoRegister) {
+    $version = '0.0.0'
+    $m = Select-String -Path (Join-Path $root 'qvm-core.ps1') -Pattern "QvmVersion\s*=\s*'([^']+)'" | Select-Object -First 1
+    if ($m) { $version = $m.Matches[0].Groups[1].Value }
+    $ps = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    $uninst = Join-Path $root 'uninstall.ps1'
+    $sizeKB = [int]((Get-ChildItem $root -Recurse -File -Force | Where-Object { $_.FullName -notmatch '\\\.git\\' } | Measure-Object Length -Sum).Sum / 1KB)
+    $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\QemuManagerGUI'
+    if (-not (Test-Path $key)) { New-Item -Path $key -Force | Out-Null }
+    $values = [ordered]@{
+        DisplayName          = 'QEMU VM Manager'
+        DisplayVersion       = $version
+        Publisher            = 'RoPedro'
+        DisplayIcon          = $(if (Test-Path $ico) { $ico } else { $exe })
+        InstallLocation      = $root
+        InstallDate          = (Get-Date -Format 'yyyyMMdd')
+        URLInfoAbout         = 'https://github.com/RoPedro/QemuManagerGUI'
+        HelpLink             = 'https://github.com/RoPedro/QemuManagerGUI'
+        UninstallString      = "`"$ps`" -NoProfile -ExecutionPolicy Bypass -File `"$uninst`""
+        QuietUninstallString = "`"$ps`" -NoProfile -ExecutionPolicy Bypass -File `"$uninst`" -Quiet"
+    }
+    foreach ($k in $values.Keys) { Set-ItemProperty -Path $key -Name $k -Value $values[$k] -Type String }
+    foreach ($k in 'NoModify', 'NoRepair') { Set-ItemProperty -Path $key -Name $k -Value 1 -Type DWord }
+    Set-ItemProperty -Path $key -Name EstimatedSize -Value $sizeKB -Type DWord
+    Write-Host "Registered in Installed apps (version $version)."
 }

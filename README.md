@@ -21,7 +21,16 @@ cd QemuManagerGUI
 powershell -ExecutionPolicy Bypass -File .\install.ps1
 ```
 `install.ps1` builds `QemuManager.exe` (a tiny launcher that opens the GUI without a console window), adds the folder to your user PATH,
-and creates Start Menu and Desktop shortcuts. Use `-NoPath` or `-NoShortcuts` to skip those steps.
+creates Start Menu and Desktop shortcuts, and registers the app in **Settings → Apps → Installed apps**.
+All of this is per user and needs no admin rights. Use `-NoPath`, `-NoShortcuts` or `-NoRegister` to skip steps.
+
+## Uninstall
+Use **Settings → Apps → Installed apps → QEMU VM Manager → Uninstall**, or run:
+```powershell
+powershell -ExecutionPolicy Bypass -File .\uninstall.ps1   # -Quiet: no prompts, -Force: power off running VMs
+```
+It removes the Installed apps entry, the shortcuts (Start Menu, Desktop, taskbar pins), the PATH entry, and the built launcher and icon.
+Your VMs, `settings.json`, the source files and QEMU itself are kept; delete the folder afterwards to remove everything.
 
 Without installing, you can also run the GUI directly with `powershell -STA -File .\QemuManager.ps1`, or the CLI with `.\qvm.ps1 help`.
 
@@ -31,7 +40,8 @@ Without installing, you can also run the GUI directly with `powershell -STA -Fil
 | `qvm-core.ps1` | All logic: VM configs, QEMU command line, supervisor, QMP, snapshots, folders |
 | `qvm.ps1` / `qvm.cmd` | Command-line interface |
 | `QemuManager.ps1` | GUI (dot-sources `qvm-core.ps1`) |
-| `install.ps1` | Builds the launcher and creates PATH entries and shortcuts |
+| `install.ps1` | Builds the launcher, creates PATH entries and shortcuts, registers in Installed apps |
+| `uninstall.ps1` | Undoes `install.ps1` (keeps VMs and source files) |
 | `settings.json` | Created on first run; per-machine VM folder list (not tracked by git) |
 
 ## Where VMs are stored

@@ -4,6 +4,7 @@
 $ErrorActionPreference = 'Stop'
 
 # ---------------------------------------------------------------- paths
+$script:QvmVersion   = '0.1.0'   # also read by install.ps1 for the Installed apps entry
 $script:QvmRoot      = $PSScriptRoot
 $script:SettingsFile = Join-Path $QvmRoot 'settings.json'
 $script:QemuDir      = 'C:\Program Files\qemu'
