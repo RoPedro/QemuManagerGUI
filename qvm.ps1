@@ -16,6 +16,7 @@ qvm - minimal QEMU (WHPX) virtual machine manager for Windows.
   qvm iso <name> [path] [-Drive 0|1]            # swap / eject CD while running
   qvm set <name> key=value [key=value ...]      # e.g. qvm set deb12 memoryMB=8192 display=spice
   qvm config <name>         qvm args <name>     # show config / QEMU command line
+  qvm logs <name>                               # diagnostics: state, logs, Windows crash/hang reports
   qvm snap <name> [list|create|revert|delete] [tag]
   qvm usb                                       # list host USB devices (vvvv:pppp ids)
   qvm usb <name> [list|add|remove] [vvvv:pppp]  # USB passthrough (needs UsbDk + display=spice; live if running)
@@ -73,6 +74,7 @@ try {
         'iso'        { Need $Target; Set-QvmMedia -Name $Target -Drive $Drive -Iso ($Rest | Select-Object -First 1) }
         'config'     { Need $Target; Get-QvmConfig $Target | Format-List }
         'args'       { Need $Target; "`"$QemuExe`" " + (Get-QvmQemuArgs (Get-QvmConfig $Target)) }
+        'logs'       { Need $Target; Get-QvmDiagnostics $Target }
         'set' {
             Need $Target
             $vals = @{}

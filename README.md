@@ -2,6 +2,7 @@
 
 A lightweight VM manager for **QEMU on Windows**, using the Windows Hypervisor Platform (WHPX) for hardware acceleration.
 It's a GUI plus a `qvm` command-line tool, written entirely in Windows PowerShell 5.1, with nothing to compile apart from an optional launcher.
+The GUI is WPF with a Windows 11 (Fluent) look: Mica backdrop, your accent color and light/dark mode, with no third-party libraries.
 
 Meant as a simple local alternative to desktop hypervisors like VMware Workstation: create, run, snapshot and move VMs, and import VMware VMs.
 
@@ -43,7 +44,7 @@ Without installing, you can also run the GUI directly with `powershell -STA -Fil
 | `QemuManager.ps1` | GUI (dot-sources `qvm-core.ps1`) |
 | `install.ps1` | Builds the launcher, creates PATH entries and shortcuts, registers in Installed apps |
 | `uninstall.ps1` | Undoes `install.ps1` (keeps VMs and source files) |
-| `settings.json` | Created on first run; per-machine VM folder list (not tracked by git) |
+| `settings.json` | Created on first run; per-machine VM folder list and GUI text size (not tracked by git) |
 
 ## Where VMs are stored
 - Each VM is a folder `<VM folder>\<name>\` holding `vm.json`, `disk.qcow2`, `efivars.fd`, `logs\` and `snapshots\`.
@@ -51,6 +52,10 @@ Without installing, you can also run the GUI directly with `powershell -STA -Fil
 - **Per VM:** the New VM dialog has a **Store VM in folder** field (`-Location` on the CLI).
 - **Move an existing VM:** **Move...** (or `qvm move <name> <folder>`) moves its disk, settings and snapshots to another folder or drive.
 - The manager lists VMs from every folder in **VM folders...** (`qvm folders`). Removing a folder from the list doesn't delete anything.
+
+## Text size
+The GUI uses 15 px text (125% of the Windows default for classic apps). To change it, add `fontScale` to `settings.json`,
+for example `"fontScale": 1.0` for 12 px or `1.5` for 18 px, and reopen the manager. Windows display scaling applies on top of this.
 
 ## Disk allocation
 - **Dynamic** (default): the qcow2 file grows as the guest writes data.
@@ -83,8 +88,9 @@ qvm help
 All of these can be changed later in Settings.
 
 ## Display options
-- **gtk** (default): QEMU window with menus. Ctrl+Alt+G releases the mouse/keyboard, Ctrl+Alt+F toggles fullscreen. The mouse is a USB tablet, so it normally isn't grabbed.
-- **sdl**: plain window. It's also what "virtio-gl" uses.
+- **sdl** (default): plain QEMU window. Ctrl+Alt+G releases the mouse/keyboard, Ctrl+Alt+F toggles fullscreen. It's also what "virtio-gl" uses.
+- **gtk**: QEMU window with menus. Not recommended: clicking it while a Linux guest boots can freeze the whole VM
+  (QEMU stops responding and Windows offers to close it). Seen with QEMU 11.2 on Windows 11; SDL isn't affected.
 - **spice**: opens remote-viewer (virt-viewer). Gives **shared clipboard + auto-resize** once the guest has
   `spice-vdagent` (Linux) or **virtio-win-guest-tools / spice-guest-tools** (Windows).
 - Graphics **virtio-gl**: experimental VirGL 3D for Linux guests (SDL window).
@@ -130,11 +136,14 @@ Uninstall VMware Tools in the guest afterwards. If a Windows guest blue-screens 
 | USB passthrough | Per device, through the SPICE viewer + UsbDk driver (Settings → Devices). |
 
 ## Troubleshooting
-- Logs: `<VM folder>\<name>\logs\qemu-stderr.log`, `supervisor.log`, `serial.log`. The lines `WHPX: Failed to set register 00002095` and `Ignoring request for interrupt vector 0` are harmless.
+- **Logs** button / `qvm logs <name>` copies a diagnostics report: whether QEMU's window and monitor respond, the settings, the command line,
+  recent supervisor events (starts, shutdown reasons, reboots), QEMU's stderr, the guest serial console and Windows' crash or hang reports for QEMU.
+- Log files: `<VM folder>\<name>\logs\qemu-stderr.log`, `supervisor.log`, `serial.log`. The lines `WHPX: Failed to set register 00002095` and `Ignoring request for interrupt vector 0` are harmless.
 - **Command line** button / `qvm args <name>` shows the full QEMU command line.
 - **Reboot workaround** (on by default): upstream WHPX can hang when a guest reboots, so QEMU exits on reboot and the supervisor relaunches it
   (the window closes and reopens). It can be turned off per VM in Settings.
 - If QEMU hangs at start, the supervisor kills and retries it (up to 4 times).
+- If QEMU freezes (Windows says it stopped responding) and the VM uses the gtk display, switch it to sdl.
 - If a guest misbehaves, try CPU model `qemu64` or `max` in Settings, or `qvm set <name> kernelIrqchip=off`.
 
 ## Credits
