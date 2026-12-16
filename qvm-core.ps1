@@ -29,12 +29,16 @@ function Get-QvmSettings {
     foreach ($f in @($def) + @(if ($s) { $s.vmFolders })) {
         if ($f -and -not ($folders | Where-Object { $_ -eq $f })) { $folders.Add([string]$f) }
     }
-    [pscustomobject]@{ defaultVmFolder = $def; vmFolders = $folders.ToArray() }
+    $o = [pscustomobject]@{ defaultVmFolder = $def; vmFolders = $folders.ToArray() }
+    # keep any other keys (e.g. the GUI's fontScale) so they survive a save
+    if ($s) { foreach ($p in $s.PSObject.Properties) { if ($p.Name -notin 'defaultVmFolder', 'vmFolders') { $o | Add-Member NoteProperty $p.Name $p.Value } } }
+    $o
 }
 
 function Save-QvmSettings($S) {
-    [pscustomobject]@{ defaultVmFolder = $S.defaultVmFolder; vmFolders = @($S.vmFolders) } |
-        ConvertTo-Json | Set-Content -Path $script:SettingsFile -Encoding UTF8
+    $o = [ordered]@{ defaultVmFolder = $S.defaultVmFolder; vmFolders = @($S.vmFolders) }
+    foreach ($p in $S.PSObject.Properties) { if ($p.Name -notin 'defaultVmFolder', 'vmFolders') { $o[$p.Name] = $p.Value } }
+    [pscustomobject]$o | ConvertTo-Json | Set-Content -Path $script:SettingsFile -Encoding UTF8
 }
 
 function Resolve-QvmFolder([string]$Path) {
@@ -99,7 +103,8 @@ function New-QvmDefaultConfig([string]$Name, [string]$Os = 'linux') {
         net              = 'virtio'     # virtio | e1000e | e1000 | none
         portForwards     = ''           # e.g. tcp::2222-:22,tcp::8080-:80
         gpu              = 'virtio'     # virtio | std | qxl | virtio-gl
-        display          = 'gtk'        # gtk | sdl | spice
+        display          = 'sdl'        # sdl | gtk | spice. Not gtk by default: QEMU's GTK window on Windows can deadlock
+                                        # the whole VM when clicked during boot (QMP stops answering too)
         audio            = $true
         rebootWorkaround = $true        # relaunch QEMU on guest reboot (WHPX reset wedge workaround)
         kernelIrqchip    = ''           # '' (default) | on | off
@@ -728,6 +733,83 @@ function Invoke-QvmSupervisor([string]$Name) {
         Remove-Item $runFile -ErrorAction SilentlyContinue
         log 'supervisor exit'
     }
+}
+
+# ---------------------------------------------------------------- diagnostics ("Logs" in the GUI, qvm logs)
+# One plain-text report with what's needed to tell a guest problem from a QEMU hang or crash:
+# VM state (is QEMU's window responding, does QMP answer), config, command line, the supervisor log
+# (start/stop/reboot/watchdog events), QEMU's stderr (this run and the previous one), the guest serial
+# console, and Windows' own crash and hang reports for QEMU and remote-viewer.
+function Get-QvmLogTail([string]$Path, [int]$Lines = 60, [scriptblock]$Filter = $null) {
+    if (-not (Test-Path $Path)) { return '(none)' }
+    # QEMU and the supervisor keep their logs open while the VM runs, so open with full sharing
+    try {
+        $fs = New-Object IO.FileStream($Path, 'Open', 'Read', 'ReadWrite, Delete')
+        try { $t = (New-Object IO.StreamReader($fs, [Text.Encoding]::UTF8)).ReadToEnd() } finally { $fs.Dispose() }
+    } catch { return "(can't read: $($_.Exception.Message))" }
+    # serial output is a terminal stream: drop escape sequences and redraws, keep readable text
+    $t = $t -replace '\x1b\[[0-9;?=]*[A-Za-z]', "`n" -replace '\x1b[()][0-9A-Za-z]', '' -replace '[\x00-\x08\x0b\x0c\x0e-\x1f]', ''
+    $all = @($t -split "\r?\n" | ForEach-Object { $_.TrimEnd() } | Where-Object { $_.Trim() })
+    if ($Filter) { $all = @($all | ForEach-Object $Filter | Where-Object { $_ }) }
+    if (-not $all.Count) { return '(empty)' }
+    $skip = [math]::Max(0, $all.Count - $Lines)
+    $head = if ($skip) { "(... $skip earlier lines)`n" } else { '' }
+    $head + (($all | Select-Object -Skip $skip) -join "`n")
+}
+
+function Get-QvmDiagnostics([string]$Name, [int]$EventHours = 24) {
+    $dir = Get-QvmDir $Name; $logs = Join-Path $dir 'logs'
+    $cfg = Get-QvmConfig $Name; $st = Get-QvmState $Name
+    $sb = New-Object Text.StringBuilder
+    $sec = { param($t) [void]$sb.AppendLine(''); [void]$sb.AppendLine("===== $t =====") }
+    $os = Get-CimInstance Win32_OperatingSystem -ErrorAction SilentlyContinue
+    $qv = try { (Get-Item $script:QemuExeW).VersionInfo.ProductVersion } catch { '?' }
+    [void]$sb.AppendLine("QEMU VM Manager $script:QvmVersion diagnostics for '$Name' - $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')")
+    [void]$sb.AppendLine("Windows $($os.Version) ($($os.Caption)), QEMU $qv, UsbDk $(if (Test-QvmUsbDk) { 'installed' } else { 'not installed' }), remote-viewer: $(if ($script:RemoteViewer) { $script:RemoteViewer } else { 'not found' })")
+
+    & $sec 'State'
+    [void]$sb.AppendLine("Status: $($st.Status)  supervisor pid $($st.SupervisorPid)  qemu pid $($st.QemuPid)  viewer pid $($st.ViewerPid)")
+    if ($st.QemuPid) {
+        $p = Get-Process -Id $st.QemuPid -ErrorAction SilentlyContinue
+        if ($p) {
+            [void]$sb.AppendLine("QEMU process: window responding=$($p.Responding), CPU time $([int]$p.TotalProcessorTime.TotalSeconds)s, threads $($p.Threads.Count), started $($p.StartTime.ToString('HH:mm:ss'))")
+            $busy = $p.Threads | Sort-Object TotalProcessorTime -Descending | Select-Object -First 4 |
+                ForEach-Object { "$($_.Id):$([int]$_.TotalProcessorTime.TotalSeconds)s/$($_.ThreadState)" }
+            [void]$sb.AppendLine("Busiest threads: $($busy -join '  ')")
+            $qmp = try { $r = Invoke-QvmQmp $Name 'query-status'; if ($r) { "answers, guest $($r.status)" } else { 'no reply' } } catch { "no answer ($($_.Exception.Message))" }
+            [void]$sb.AppendLine("QMP monitor: $qmp")
+            if (-not $p.Responding -and $qmp -like 'no*') { [void]$sb.AppendLine('=> QEMU looks hung (window and monitor both unresponsive).') }
+        }
+    }
+
+    & $sec 'vm.json'
+    [void]$sb.AppendLine(($cfg | ConvertTo-Json -Depth 4))
+    & $sec 'QEMU command line'
+    [void]$sb.AppendLine("`"$script:QemuExeW`" " + (Get-QvmQemuArgs $cfg))
+    & $sec 'supervisor.log (starts, shutdown reasons, reboots, watchdog)'
+    # full command lines are in the section above; keep only what changed between runs
+    [void]$sb.AppendLine((Get-QvmLogTail (Join-Path $logs 'supervisor.log') 40 { if ($_ -match '^(\S+ \S+) starting: (.*)$') { $ts = $Matches[1]; $a = $Matches[2]; $m = @(); foreach ($k in '-accel \S+', '-display \S+', '-audiodev \S+', '-cpu \S+') { if ($a -match $k) { $m += $Matches[0] } }; "$ts starting ($($m -join ' '))" } else { $_ } }))
+    & $sec 'qemu-stderr.log (current or last run)'
+    [void]$sb.AppendLine((Get-QvmLogTail (Join-Path $logs 'qemu-stderr.log') 40))
+    & $sec 'qemu-stderr.log.prev (run before that)'
+    [void]$sb.AppendLine((Get-QvmLogTail (Join-Path $logs 'qemu-stderr.log.prev') 20))
+    & $sec 'serial.log (guest serial console, escape codes removed)'
+    # drop menu frames (box drawing only) and consecutive duplicate lines
+    $script:qvmPrevLine = $null
+    [void]$sb.AppendLine((Get-QvmLogTail (Join-Path $logs 'serial.log') 30 { if ($_ -match '^[\s\u2500-\u257F]*$' -or $_ -eq $script:qvmPrevLine) { $null } else { $script:qvmPrevLine = $_; $_ } }))
+
+    & $sec "Windows crash and hang reports, last $EventHours h (QEMU, remote-viewer)"
+    $ev = @(Get-WinEvent -FilterHashtable @{ LogName = 'Application'; Id = 1000, 1002; StartTime = (Get-Date).AddHours(-$EventHours) } -ErrorAction SilentlyContinue |
+        Where-Object { $_.Message -match 'qemu-system|remote-viewer' } | Select-Object -First 15)
+    if ($ev.Count) {
+        foreach ($e in $ev) {
+            $kind = if ($e.Id -eq 1000) { 'CRASH' } else { 'HANG ' }
+            $m = if ($e.Id -eq 1002) { ($e.Message -split ' ')[2] + ' (Windows closed it after it stopped responding)' } else {
+                ($e.Message -split "`r?`n" | Where-Object { $_ -match 'Faulting (application name|module name)|Exception code' } | ForEach-Object { ($_.Trim() -replace ', time stamp: \S+', '') }) -join ' | ' }
+            [void]$sb.AppendLine("$($e.TimeCreated.ToString('yyyy-MM-dd HH:mm:ss')) $kind  $m")
+        }
+    } else { [void]$sb.AppendLine('(none)') }
+    $sb.ToString().TrimEnd()
 }
 
 # ---------------------------------------------------------------- snapshots (offline, qcow2 internal)

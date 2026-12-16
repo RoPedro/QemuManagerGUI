@@ -46,5 +46,7 @@ one git tag per release (`v0.1.0`, ...).
 - [ ] More passthrough types in the Devices tab (e.g. host folders via virtio-fs, serial ports). Not possible with WHPX: PCI/GPU passthrough.
 
 ## GUI
-- [ ] Windows 11 Fluent redesign: WPF with a hand-made theme (Mica backdrop, system accent color, light/dark,
-      Segoe UI Variable + Segoe Fluent Icons), still a single `QemuManager.ps1` with no external DLLs.
+- [x] Windows 11 Fluent redesign: WPF with a hand-made theme (Mica backdrop, system accent color, light/dark,
+      Segoe UI Variable + Segoe Fluent Icons), still a single `QemuManager.ps1` with no external DLLs. Text at 125% (`fontScale`).
+- [ ] Follow the theme live: re-read light/dark mode and the accent color when Windows changes them (today it's read at startup).
+- [ ] A text size control in the GUI (today it's `fontScale` in `settings.json`).

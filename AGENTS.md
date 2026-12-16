@@ -3,7 +3,7 @@
 Guidance for AI coding agents (and humans) working on this repository.
 
 ## What this is
-A QEMU VM manager for Windows, using WHPX acceleration. It's pure **Windows PowerShell 5.1** plus WinForms/WPF from .NET Framework 4.8.
+A QEMU VM manager for Windows, using WHPX acceleration. It's pure **Windows PowerShell 5.1** plus WPF from .NET Framework 4.8.
 There is no build system. The only compiled artifact is `QemuManager.exe`, a tiny launcher that `install.ps1` generates locally and that isn't committed.
 
 ## Architecture
@@ -22,8 +22,17 @@ There is no build system. The only compiled artifact is `QemuManager.exe`, a tin
     `Set-QvmUsbDevices` saves the list and, if the VM runs, `Restart-QvmViewer` reopens the viewer with it.
     virt-viewer 11's libusb 1.0.24 crashes remote-viewer on any redirect, so `Install-QvmViewerCopy` keeps a per-user copy
     of virt-viewer in `%LOCALAPPDATA%\QemuManager\viewer` with QEMU's libusb (1.0.30) swapped in, used only for VMs with USB devices.
+  - Diagnostics: `Get-QvmDiagnostics` builds the report behind the GUI's Logs button and `qvm logs`. Read logs with sharing
+    (QEMU keeps them open). Add anything new you needed to diagnose a problem there, so users can send it.
 - `qvm.ps1`: CLI dispatcher (`switch` on the command). `qvm.cmd` is a shim for PATH use.
-- `QemuManager.ps1`: GUI only. Event handlers call core functions; long-running disk work goes through `Start-ConsoleJob` (a visible console window).
+- `QemuManager.ps1`: GUI only (WPF, built from XAML strings at run time). Event handlers call core functions; long-running disk work goes through `Start-ConsoleJob` (a visible console window).
+  - Windows 11 look without third-party libraries: a hand-written Fluent theme (`ResourceDictionary` in `$ThemeXaml`) with WinUI 3
+    color tokens for dark and light mode, the system accent color (`AccentPalette` in the registry), Segoe UI Variable and Segoe Fluent Icons.
+  - Mica, the dark title bar and the modern folder picker need a few Win32/COM calls. That C# (`Qvm.Dwm`, `Qvm.FolderPicker`) is compiled
+    with `Add-Type` on first run and cached as `%LOCALAPPDATA%\QemuManager\qvm-native-<hash>.dll`. Set `QVM_NO_MICA=1` for a solid background.
+  - Text size: `fontScale` in `settings.json` (default 1.25; 1.0 is 12 px body text). Every size and window dimension derives from `FontBody`.
+  - Event handlers: no `.GetNewClosure()` (it hides script functions); wrap work in try/catch (`Invoke-UiAction`), an unhandled exception kills the dispatcher.
+  - `QVM_GUI_NO_RUN=1` dot-sources the GUI without showing it, so a test script can drive `$UI` buttons and render windows with `RenderTargetBitmap`.
 - `install.ps1`: builds the launcher, extracts the icon, sets PATH and shortcuts, and writes the Installed apps entry
   (`HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\QemuManagerGUI`, per user, no admin).
   `DisplayVersion` is read from `$script:QvmVersion` in `qvm-core.ps1`; bump it there when releasing.
